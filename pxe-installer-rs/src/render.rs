@@ -66,7 +66,8 @@ set timeout=5
 set default=@DEFAULT@
 
 # Already restored? -> leave grub; UEFI firmware continues with the next boot entry (local disk).
-if [ -f /done/${net_default_mac} ]; then
+# -s, not -f: over TFTP GRUB cannot list directories, so -f is always false; -s opens the file (marker is non-empty).
+if [ -s /done/${net_default_mac} ]; then
     echo "Host ${net_default_mac} is already installed - booting from local disk."
     sleep 2
     exit
@@ -151,6 +152,37 @@ for d in dev proc sys; do mount --bind /$d $T/$d; done
 chroot $T ssh-keygen -A || echo "post.sh: ssh-keygen -A failed" >&2
 for d in dev proc sys; do umount $T/$d; done
 umount $T
+
+# UEFI boot order: the restored disk first, everything else (PXE included, as a fallback) after it. Best effort:
+# some firmware ignores or resets it; the done marker still keeps the host from being restored again.
+set_boot_order() {
+    [ -d /sys/firmware/efi/efivars ] || { echo "post.sh: not booted in UEFI mode" >&2; return 1; }
+    command -v efibootmgr >/dev/null || { echo "post.sh: efibootmgr not found" >&2; return 1; }
+    esp=$(lsblk -rno NAME,PARTTYPE /dev/@DISK@ | awk 'tolower($2) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" { print $1; exit }')
+    [ -n "$esp" ] || { echo "post.sh: no EFI system partition on /dev/@DISK@" >&2; return 1; }
+    part=$(cat /sys/class/block/$esp/partition) || return 1
+    partuuid=$(lsblk -dno PARTUUID /dev/$esp) || return 1
+    mkdir -p /mnt/esp
+    mount -o ro /dev/$esp /mnt/esp || return 1
+    loader=""
+    for f in /mnt/esp/EFI/ubuntu/shimx64.efi /mnt/esp/EFI/*/shimx64.efi /mnt/esp/EFI/*/grubx64.efi \
+             /mnt/esp/EFI/BOOT/BOOTX64.EFI /mnt/esp/EFI/BOOT/bootx64.efi; do
+        if [ -f "$f" ]; then loader=${f#/mnt/esp}; break; fi
+    done
+    umount /mnt/esp
+    [ -n "$loader" ] || { echo "post.sh: no EFI boot loader on /dev/$esp" >&2; return 1; }
+    loader=$(echo "$loader" | tr / '\\')
+    num=$(efibootmgr -v | grep -iF "$partuuid" | grep -iF "$loader" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p' | head -n 1)
+    if [ -z "$num" ]; then
+        efibootmgr -q -c -d /dev/@DISK@ -p "$part" -L "Local disk @DISK@" -l "$loader" || return 1
+        num=$(efibootmgr -v | grep -iF "$partuuid" | grep -iF "$loader" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p' | head -n 1)
+    fi
+    [ -n "$num" ] || { echo "post.sh: boot entry for $loader not found" >&2; return 1; }
+    rest=$(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' '\n' | grep -vix "$num" | paste -sd , -)
+    efibootmgr -q -o "$num${rest:+,$rest}" || return 1
+    echo "post.sh: boot order: Boot$num ($loader on /dev/$esp) first, then $rest"
+}
+set_boot_order || echo "post.sh: WARNING: boot order not changed (the done marker still skips PXE restore)" >&2
 
 # tell the PXE server this MAC is done (creates the marker that stops the next PXE restore)
 wget -q -O - "http://@SERVER_IP@/cgi-bin/pxe-done?mac=@MAC@"
@@ -312,7 +344,9 @@ mod tests {
     fn grub_guard_and_clonezilla_entry() {
         let s = grub_cfg(&cfg());
         assert!(s.starts_with(GRUB_MARK));
-        assert!(s.contains("/done/${net_default_mac}"));
+        // -f never matches over TFTP (no directory listing); -s opens the file
+        assert!(s.contains("if [ -s /done/${net_default_mac} ]; then"));
+        assert!(!s.contains("-f /done/"));
         // kernel + initrd from the TFTP root, live filesystem over HTTP, image repository over NFS
         assert!(s.contains("linux /clonezilla/vmlinuz boot=live"));
         assert!(s.contains("initrd /clonezilla/initrd.img"));
@@ -420,6 +454,13 @@ mod tests {
         assert!(s.contains("for p in /dev/nvme0n1?*; do"));
         assert!(s.contains("http://192.168.5.1/cgi-bin/pxe-done?mac=aa:bb:cc:dd:ee:01"));
         assert!(!s.contains('@'));
+        // boot order: the target disk's entry first, the rest (PXE) kept after it; a failure only warns, so the
+        // host is still marked done, and it runs after the final unmount and before the callback
+        assert!(s.contains("lsblk -rno NAME,PARTTYPE /dev/nvme0n1 "));
+        assert!(s.contains("efibootmgr -q -c -d /dev/nvme0n1 -p \"$part\""));
+        assert!(s.contains("efibootmgr -q -o \"$num${rest:+,$rest}\""));
+        let order = s.find("set_boot_order || echo").unwrap();
+        assert!(s.rfind("umount $T\n").unwrap() < order && order < s.find("pxe-done?mac=").unwrap());
         // the callback is the last command: a failure before it leaves the host without a marker
         assert!(s.trim_end().lines().last().unwrap().contains("pxe-done"));
     }

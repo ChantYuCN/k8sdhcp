@@ -179,6 +179,16 @@ The post-restore script's last step calls `http://SERVER/cgi-bin/pxe-done?mac=..
 when that file exists. A failed restore (or a failed `post.sh`) leaves no marker and retries on the next
 PXE boot. Use `ONLY_KNOWN_HOSTS=1` so only hosts you bound get a DHCP answer at all.
 
+**UEFI boot order:** before that callback, `post.sh` also puts the restored disk (`TARGET_DISK`) first in the
+target's UEFI boot order (`efibootmgr`; it reuses the firmware entry for the disk's EFI partition and loader,
+e.g. `\EFI\ubuntu\shimx64.efi`, or creates one), keeping the other entries, PXE included, after it as a
+fallback. The restored host then boots from its disk without touching PXE. This is best effort: if it fails, or
+the firmware ignores or resets the order (some fixed-boot-order BIOSes), `post.sh` only warns and the done marker
+still prevents a second restore; set the order on the BMC instead (`ipmitool chassis bootdev disk
+options=persistent,efiboot` or Redfish). To restore such a host again: `pxe-ctl reinstall <mac>`, then make it PXE
+boot once (one-time boot menu, `efibootmgr --bootnext <PXE entry>` from its OS, or `ipmitool chassis bootdev pxe
+options=efiboot`).
+
 ## Deploy time per MAC
 The restore menu entry calls `http://SERVER/cgi-bin/pxe-seed/<mac>/start` (kernel argument `ocs_prerun1`) as
 soon as Clonezilla Live is up, and `pxe-done` is called at the very end. The server records the difference:
