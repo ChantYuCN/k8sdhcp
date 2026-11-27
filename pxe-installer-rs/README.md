@@ -24,11 +24,27 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 Compile and build the binary.
 ```
 sudo apt install libgtk-4-dev build-essential pkg-config curl  # GUI only
-./build.sh               # tests, static CLI, and the GTK 4 GUI
+sudo apt install makeself                                      # single-file bundle only
+./build.sh               # tests, static CLI, the GTK 4 GUI and the single-file bundle
+./build.sh --no-bundle   # tests, static CLI and the GTK 4 GUI
 ./build.sh --cli-only    # CLI only (std only, no dependencies)
 ```
-Outputs: `target/x86_64-unknown-linux-musl/release/pxe-installer` (static CLI) and
-`target/release/pxe-installer-gui` (GUI; keep it in the same folder as `pxe-installer`).
+Outputs: `target/x86_64-unknown-linux-musl/release/pxe-installer` (static CLI),
+`target/release/pxe-installer-gui` (GUI; keep it in the same folder as `pxe-installer`) and
+`target/pxe-installer-<version>.run` (skipped when `makeself` is not installed).
+
+**Single-file bundle:** `pxe-installer-<version>.run` (about 600 MB) holds the GUI, the static CLI, the
+`.desktop` file and the `boot/` archives (`netboot/`, `livesystem/`). Copy that one file to the server
+(GTK 4 must be installed there for the GUI, `libgtk-4-1`; the CLI needs nothing) and run it:
+```
+./pxe-installer-0.2.0.run                              # extract to ./pxe-installer and start the GUI
+sudo ./pxe-installer-0.2.0.run --target /opt/pxe-installer --noexec   # extract where the .desktop file expects it
+./pxe-installer-0.2.0.run -- install --dry-run         # extract, then run the CLI with these arguments
+./pxe-installer-0.2.0.run --noexec                     # extract only
+```
+It extracts to a folder that stays (not a temp folder): `start` records the absolute paths of the boot
+folders for `pxe-ctl import`, so keep the extracted folder. Without a graphical session it only extracts
+and prints where the GUI and the CLI are.
 
 ## What `install` does, and the files it unpacks
 `install` installs the packages (dnsmasq, apache2, nfs-kernel-server, curl, unzip and the Clonezilla tools
