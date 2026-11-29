@@ -586,10 +586,11 @@ fn clone_image(mut c: Config, args: &[String]) -> Result<(), String> {
 // is NOT used here: it stops dnsmasq and rewrites the PXE configuration.
 
 /// Clonezilla's multicast defaults (/etc/drbl/drbl-ocs.conf): the all-hosts group, TTL 1 (stays in the LAN), the first
-/// UDP port, and the seconds the later partitions wait for the clients (PART_PREPARE_TIME).
+/// UDP port. The later partitions wait up to 10 min for the clients (Clonezilla's PART_PREPARE_TIME is 30 s, too short
+/// when a slow target is still writing the previous partition); they start at once when all clients are ready.
 const MCAST_ADDR: &str = "224.0.0.1";
 const MCAST_PORT: u32 = 2232;
-const MCAST_PART_WAIT: u32 = 30;
+const MCAST_PART_WAIT: u32 = 600;
 /// Only one session at a time; it holds the PID of `pxe-ctl multicast` (a stale file of a dead PID is ignored).
 const MCAST_LOCK: &str = "/run/pxe-installer-multicast.lock";
 const CLIENT_CONF: &str = "ocs-client-run.conf";
@@ -1138,7 +1139,7 @@ mod tests {
             "--min-clients 100 --max-wait 600 --interface enp0s31f6 --nokbd --mcast-all-addr 224.0.0.1 --portbase 2232 --ttl 1"
         );
         let third = udp_sender_args("enp0s31f6", 100, 600, 2).join(" ");
-        assert!(third.contains("--max-wait 30 ") && third.contains("--portbase 2236 "), "{third}");
+        assert!(third.contains("--max-wait 600 ") && third.contains("--portbase 2236 "), "{third}");
     }
 
     #[test]
